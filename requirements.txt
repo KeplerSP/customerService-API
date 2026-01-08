@@ -1,7 +1,6 @@
 fastapi[standard]
 pymysql
 python-jose[cryptography]
-cryptography
 SQLAlchemy
 alembic
 passlib[bcrypt]==1.7.4 

@@ -93,11 +93,6 @@ def create_ticket(
     if not category:
         raise HTTPException(404, "Category not found")
 
-    # # Revisamos id del cliente
-    # customer = db.get(Customer, current_user)
-    # if not customer:
-    #     raise HTTPException(404, "Customer not found")
-
     # Creamos el ticket
     ticket = Ticket(
         title=ticket_data.title,
@@ -269,6 +264,7 @@ def resolve_ticket(
     if not ticket:
         raise HTTPException(404, "Ticket not found")
 
+    # solo el creador del ticket puede marcarlo como resuelto
     ensure_ticket_owner(ticket, current_user)
 
     if not ticket.resolver_agent_id:
@@ -311,6 +307,8 @@ def rate_ticket(
     if not ticket:
         raise HTTPException(404, "Ticket not found")
 
+
+    # solo el creador del ticket puede calificar
     ensure_ticket_owner(ticket, current_user)
 
     if rating_data.score < 1 or rating_data.score > 5:
@@ -354,6 +352,7 @@ def close_ticket(
     if not ticket:
         raise HTTPException(404, "Ticket not found")
 
+    # Solo el agente que resolvió el ticket puede cerrarlo
     ensure_assigned_agent(ticket, current_user)
 
     if ticket.status != TicketStatus.resolved:
