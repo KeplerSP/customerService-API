@@ -7,10 +7,9 @@ from fastapi import (
 )
 from sqlalchemy import select, func, text  # Construir queries
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import IntegrityError
 
 # Database Conexion
-from app.deps import get_db
+from app.deps import get_db, get_current_user, require_agent, require_customer
 
 # Models
 from app.models.ticket import Ticket
@@ -19,6 +18,7 @@ from app.models.ticket_activity import TicketActivity
 from app.models.category import TicketCategory
 from app.models.customer import Customer
 from app.models.agent import Agent
+from app.models.user import User
 
 # Schemas
 from app.schemas.ticket import (
@@ -28,6 +28,7 @@ from app.schemas.ticket import (
     TicketRead,
     TicketListResponse,
 )
+from app.schemas.user import UserRole
 from app.schemas.ticket_rating import TicketRatingCreate, TicketRatingRead
 
 # Agrupar endpoints
@@ -35,6 +36,28 @@ router = APIRouter(
     prefix="/tickets",
     tags=["Tickets"]
 )
+
+
+def ensure_ticket_owner(ticket: Ticket, user: User):
+    """
+    Verificar si la peticion es hecha por el creador del ticket
+    """
+    if ticket.customer_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not the owner of this ticket"
+        )
+
+
+def ensure_assigned_agent(ticket: Ticket, user: User):
+    """
+    Verificar si la peticion es hecha por el agente asignado al ticket
+    """
+    if ticket.resolver_agent_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not the assigned agent"
+        )
 
 
 def log_activity(
@@ -59,29 +82,30 @@ def log_activity(
 @router.post("/", response_model=TicketRead, status_code=status.HTTP_201_CREATED)
 def create_ticket(
     ticket_data: TicketCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
-    Crear ticket
+    Crear ticket (solo clientes)
     """
     # Revisamos categoria
     category = db.get(TicketCategory, ticket_data.category_id)
     if not category:
         raise HTTPException(404, "Category not found")
 
-    # Revisamos id del cliente
-    customer = db.get(Customer, ticket_data.customer_id)
-    if not customer:
-        raise HTTPException(404, "Customer not found")
+    # # Revisamos id del cliente
+    # customer = db.get(Customer, current_user)
+    # if not customer:
+    #     raise HTTPException(404, "Customer not found")
 
     # Creamos el ticket
     ticket = Ticket(
         title=ticket_data.title,
         description=ticket_data.description,
         priority=ticket_data.priority,
-        status=ticket_data.status,
+        status=TicketStatus.open,
         category_id=ticket_data.category_id,
-        customer_id=ticket_data.customer_id
+        customer_id=current_user.id
     )
 
     db.add(ticket)  # iniciar transacción
@@ -110,16 +134,29 @@ def list_tickets(
     category_id: int | None = Query(None),
     customer_id: int | None = Query(None),
     agent_id: int | None = Query(None),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     Obtener todos los tickets 
     """
     base_query = select(Ticket)
 
+    # Si es un cliente -> solo ve sus tickets
+    if current_user.role == UserRole.customer or current_user.role.value == "customer":
+        # print(f"Customer {current_user.id} solo ve sus tickets")
+        base_query = base_query.where(Ticket.customer_id == current_user.id)
+
+    elif customer_id:
+        # print(f"Agent filtrando por customer_id: {customer_id}")
+        # si es un agente -> puede filtrar por customer_id
+        base_query = base_query.where(Ticket.customer_id == customer_id)
+
     # total sin filtros
     total_tickets = db.scalar(
-        select(func.count()).select_from(Ticket)
+        select(func.count()).select_from(
+            base_query.subquery()
+        )
     )
 
     # filtros
@@ -159,12 +196,19 @@ def list_tickets(
 @router.get("/{ticket_id}", response_model=TicketRead)
 def get_ticket(
     ticket_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     Obtener un ticket por su id
     """
-    ticket = db.get(Ticket, ticket_id)
+    base_query = select(Ticket).where(Ticket.id == ticket_id)
+
+    # Si es un cliente -> solo ve sus propios tickets
+    if current_user.role == "customer":
+        base_query = base_query.where(Ticket.customer_id == current_user.id)
+
+    ticket = db.scalar(base_query)
 
     if not ticket:
         raise HTTPException(404, "Ticket not found")
@@ -176,7 +220,8 @@ def get_ticket(
 def assign_agent(
     ticket_id: int,
     agent_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_agent)
 ):
     """
     Asignar ticket a un agente
@@ -212,18 +257,19 @@ def assign_agent(
 @router.put("/{ticket_id}/resolve", response_model=TicketRead)
 def resolve_ticket(
     ticket_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_customer)
 ):
     """
     Marcar un ticket como resuelto
     """
 
-    # Solo el creador del ticket debe poder marcarlo
-
     ticket = db.get(Ticket, ticket_id)
 
     if not ticket:
         raise HTTPException(404, "Ticket not found")
+
+    ensure_ticket_owner(ticket, current_user)
 
     if not ticket.resolver_agent_id:
         raise HTTPException(400, "Ticket has no assigned agent")
@@ -235,7 +281,6 @@ def resolve_ticket(
         raise HTTPException(400, "Ticket already closed")
 
     ticket.status = TicketStatus.resolved
-    # ticket.resolved_at = datetime.now(timezone.utc)
     ticket.resolved_at = text("CURRENT_TIMESTAMP")
 
     # Creamos un log por resolución de ticket
@@ -256,17 +301,20 @@ def resolve_ticket(
 def rate_ticket(
     ticket_id: int,
     rating_data: TicketRatingCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_customer)
 ):
     """
     Calificar un ticket resuelto
     """
-    if rating_data.score < 1 or rating_data.score > 5:
-        raise HTTPException(400, "Score must be between 1 and 5")
-
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         raise HTTPException(404, "Ticket not found")
+
+    ensure_ticket_owner(ticket, current_user)
+
+    if rating_data.score < 1 or rating_data.score > 5:
+        raise HTTPException(400, "Score must be between 1 and 5")
 
     if ticket.status not in (TicketStatus.resolved, TicketStatus.closed):
         raise HTTPException(400, "Ticket not resolved yet")
@@ -294,17 +342,19 @@ def rate_ticket(
 @router.put("/{ticket_id}/close", response_model=TicketRead)
 def close_ticket(
     ticket_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_agent)
 ):
     """
     Marcar un ticket resuelto como cerrado
     """
-    # SOLO LO PUEDE CERRAR EL QUE RESOLVIO EL TICKET
 
     ticket = db.get(Ticket, ticket_id)
 
     if not ticket:
         raise HTTPException(404, "Ticket not found")
+
+    ensure_assigned_agent(ticket, current_user)
 
     if ticket.status != TicketStatus.resolved:
         raise HTTPException(400, "Only resolved tickets can be closed")

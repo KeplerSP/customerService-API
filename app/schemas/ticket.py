@@ -21,9 +21,8 @@ class TicketBase(BaseModel):
     title: str
     description: str
     priority: TicketPriority = TicketPriority.medium
-    status: TicketStatus = TicketStatus.open
     category_id: int
-    customer_id: int    # creador del ticket
+    # status: TicketStatus = TicketStatus.open
 
 
 class TicketCreate(TicketBase):
@@ -31,16 +30,6 @@ class TicketCreate(TicketBase):
     Schema para crear un ticket
     """
     pass
-
-
-# class TicketUpdate(BaseModel):
-#     """
-#     Schema para actualizar un ticket
-#     """
-#     status: TicketStatus | None = None
-#     priority: TicketPriority | None = None
-#     resolver_agent_id: int | None = None
-#     resolved_at: datetime | None = None
 
 
 class TicketRead(TicketBase):

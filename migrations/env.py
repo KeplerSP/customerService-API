@@ -4,7 +4,8 @@ from app.models import (
     ticket_rating,
     customer,
     agent,
-    category
+    category,
+    user
 )
 from app.database import Base
 from logging.config import fileConfig

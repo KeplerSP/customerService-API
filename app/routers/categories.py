@@ -3,10 +3,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 
 # Database Conexion
-from app.deps import get_db
+from app.deps import get_db, require_agent
 
 # Models
 from app.models.category import TicketCategory
+from app.models.user import User
 
 # Schemas
 from app.schemas.category import CategoryCreate, CategoryRead
@@ -15,7 +16,11 @@ router = APIRouter()
 
 
 @router.post("/", response_model=CategoryRead, status_code=status.HTTP_201_CREATED)
-def create_category(category_in: CategoryCreate, db: Session = Depends(get_db)):
+def create_category(
+    category_in: CategoryCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_agent)
+):
     """
     Crea una nueva categoría.
     """
